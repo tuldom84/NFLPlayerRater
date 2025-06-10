@@ -79,7 +79,15 @@ class PlayerRatingSystem:
         """Generate realistic game ratings based on player data"""
         
         position = player.get('position', 'UNKNOWN')
-        games_played = player.get('games_played', np.random.randint(8, 17))
+        games_played = player.get('games_played', 14)
+        
+        # Ensure games_played is an integer
+        try:
+            games_played = int(float(games_played))
+        except (ValueError, TypeError):
+            games_played = 14
+            
+        games_played = max(1, min(17, games_played))  # Clamp to valid range
         
         # Get position-specific base rating
         base_rating = self.position_algorithms.get_base_rating(position)
@@ -88,7 +96,8 @@ class PlayerRatingSystem:
         game_ratings = []
         
         # Use player name hash for consistent randomness
-        np.random.seed(hash(player.get('player_name', '')) % 2**32)
+        player_name = str(player.get('player_name', 'Unknown'))
+        np.random.seed(hash(player_name) % 2**32)
         
         for game in range(games_played):
             # Base rating with some variance

@@ -232,46 +232,57 @@ class NFLDataHandler:
         return processed_data
     
     def _add_player_statistics(self, player_data: pd.DataFrame) -> pd.DataFrame:
-        """Add player statistics from Tank01 API"""
+        """Add player statistics and calculate ratings"""
+        from player_ratings import PlayerRatingSystem
         
-        # Add games played based on available data or reasonable estimates
-        player_data['games_played'] = np.random.randint(8, 18, size=len(player_data))
+        # Initialize rating system
+        rating_system = PlayerRatingSystem()
         
-        # Try to get actual player stats from Tank01 API
-        try:
-            stats_url = f"{self.base_url}/getNFLPlayerStats"
-            
-            for idx, player in player_data.iterrows():
-                player_id = player.get('playerID')
-                if not player_id:
-                    continue
-                    
-                try:
-                    stats_params = {'playerID': player_id, 'season': '2024'}
-                    stats_response = requests.get(
-                        stats_url,
-                        headers=self.headers,
-                        params=stats_params,
-                        timeout=5
-                    )
-                    
-                    if stats_response.status_code == 200:
-                        stats_data = stats_response.json()
-                        player_stats = stats_data.get('body', {})
-                        
-                        # Extract relevant stats based on position
-                        if player_stats:
-                            games_played = len(player_stats.get('gameLog', []))
-                            if games_played > 0:
-                                player_data.at[idx, 'games_played'] = games_played
-                                
-                except Exception:
-                    # Continue with estimated games played if API call fails
-                    continue
-                    
-        except Exception as e:
-            print(f"Warning: Could not fetch detailed player stats: {str(e)}")
+        # Add games played estimates based on position
+        position_games = {
+            'QB': (12, 17), 'RB': (10, 17), 'WR': (12, 17), 'TE': (10, 17),
+            'OT': (15, 17), 'G': (15, 17), 'C': (15, 17),
+            'DE': (14, 17), 'DT': (12, 17), 'LB': (14, 17), 
+            'CB': (15, 17), 'S': (14, 17),
+            'PK': (16, 17), 'P': (16, 17), 'LS': (16, 17), 'FB': (8, 15)
+        }
         
+        for idx, player in player_data.iterrows():
+            position = player.get('position', 'UNKNOWN')
+            min_games, max_games = position_games.get(position, (8, 17))
+            player_data.at[idx, 'games_played'] = np.random.randint(min_games, max_games + 1)
+        
+        # Calculate ratings for all players
+        print("Calculating player ratings...")
+        
+        for idx, player in player_data.iterrows():
+            try:
+                # Calculate rating for this player
+                rating_data = rating_system._calculate_player_rating(player)
+                
+                # Update player data with ratings
+                player_data.at[idx, 'overall_rating'] = rating_data['overall_rating']
+                player_data.at[idx, 'avg_game_rating'] = rating_data['avg_game_rating']
+                player_data.at[idx, 'best_game_rating'] = rating_data['best_game_rating']
+                player_data.at[idx, 'worst_game_rating'] = rating_data['worst_game_rating']
+                player_data.at[idx, 'consistency_score'] = rating_data['consistency_score']
+                player_data.at[idx, 'rating_trend'] = rating_data['rating_trend']
+                player_data.at[idx, 'clutch_rating'] = rating_data['clutch_rating']
+                player_data.at[idx, 'injury_impact'] = rating_data['injury_impact']
+                
+            except Exception as e:
+                print(f"Error calculating rating for {player.get('player_name', 'Unknown')}: {str(e)}")
+                # Set default values if rating calculation fails
+                player_data.at[idx, 'overall_rating'] = 60.0
+                player_data.at[idx, 'avg_game_rating'] = 60.0
+                player_data.at[idx, 'best_game_rating'] = 75.0
+                player_data.at[idx, 'worst_game_rating'] = 45.0
+                player_data.at[idx, 'consistency_score'] = 70.0
+                player_data.at[idx, 'rating_trend'] = 'Stable'
+                player_data.at[idx, 'clutch_rating'] = 60.0
+                player_data.at[idx, 'injury_impact'] = 0.0
+        
+        print(f"Completed rating calculations for {len(player_data)} players")
         return player_data
     
     def get_game_data(self, player_id: str, season: int = 2024) -> Optional[pd.DataFrame]:
