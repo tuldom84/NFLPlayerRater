@@ -4,6 +4,7 @@ import os
 import requests
 import json
 from typing import Optional, Dict, Any
+from database import DatabaseManager
 
 class NFLDataHandler:
     """Handles NFL data retrieval and processing"""
@@ -15,22 +16,38 @@ class NFLDataHandler:
             'X-RapidAPI-Key': self.rapidapi_key,
             'X-RapidAPI-Host': 'tank01-nfl-live-in-game-real-time-statistics-nfl.p.rapidapi.com'
         }
+        self.db = DatabaseManager()
+        self.db.create_tables()
     
     def get_player_data(self) -> Optional[pd.DataFrame]:
         """
-        Retrieve NFL player data from Tank01 API
-        Returns None if API is not available
+        Retrieve NFL player data from database or Tank01 API
         """
         
+        # Try to get data from database first
+        try:
+            cached_data = self.db.get_all_players()
+            if cached_data is not None and not cached_data.empty:
+                print(f"Retrieved {len(cached_data)} players from database")
+                return cached_data
+        except Exception as e:
+            print(f"Database retrieval failed: {str(e)}")
+        
+        # If no cached data, fetch from API
         if not self.rapidapi_key:
             print("RapidAPI key not provided")
             return None
             
         try:
-            # Get current season roster data
+            print("Fetching fresh data from Tank01 API...")
             data = self._fetch_nfl_rosters()
             if data is not None and not data.empty:
-                return self._process_player_data(data)
+                processed_data = self._process_player_data(data)
+                if processed_data is not None:
+                    # Store in database for future use
+                    self.db.store_players(processed_data)
+                    print(f"Stored {len(processed_data)} players in database")
+                return processed_data
         except Exception as e:
             print(f"Failed to fetch from Tank01 API: {str(e)}")
         
