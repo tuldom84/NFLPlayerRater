@@ -27,6 +27,15 @@ class NFLPlayer(Base):
     injury_impact = Column(Float)
     season = Column(Integer, default=2024)
     last_updated = Column(DateTime)
+    is_top_100 = Column(Boolean, default=False)
+
+class DataRefreshLog(Base):
+    __tablename__ = 'data_refresh_log'
+    
+    id = Column(Integer, primary_key=True)
+    refresh_date = Column(DateTime, nullable=False)
+    players_updated = Column(Integer, default=0)
+    refresh_type = Column(String, default='weekly')  # 'weekly', 'manual', 'initial'
 
 class NFLGameStats(Base):
     __tablename__ = 'nfl_game_stats'
@@ -100,6 +109,22 @@ class DatabaseManager:
         except Exception as e:
             print(f"Error storing game stats for {player_id}: {str(e)}")
             return False
+            
+    def get_top_100_players(self) -> Optional[pd.DataFrame]:
+        """Retrieve top 100 cached players from database"""
+        try:
+            query = """
+            SELECT * FROM nfl_players 
+            WHERE is_top_100 = true 
+            ORDER BY overall_rating DESC 
+            LIMIT 100
+            """
+            df = pd.read_sql(query, self.engine)
+            return df if not df.empty else None
+            
+        except Exception as e:
+            print(f"Error retrieving top 100 players: {str(e)}")
+            return None
             
     def get_all_players(self) -> Optional[pd.DataFrame]:
         """Retrieve all players from database"""
@@ -184,6 +209,75 @@ class DatabaseManager:
                 'total_game_stats': 0,
                 'status': f'error: {str(e)}'
             }
+            
+    def should_refresh_data(self) -> bool:
+        """Check if data should be refreshed (only on Tuesdays)"""
+        from datetime import datetime, timedelta
+        
+        # Check if today is Tuesday (weekday 1)
+        today = datetime.now()
+        if today.weekday() != 1:  # Not Tuesday
+            return False
+            
+        try:
+            # Check if we've already refreshed this week
+            with self.engine.connect() as conn:
+                result = conn.execute(
+                    text("""
+                        SELECT MAX(refresh_date) 
+                        FROM data_refresh_log 
+                        WHERE refresh_date >= %s
+                    """),
+                    [today - timedelta(days=7)]
+                )
+                last_refresh = result.scalar()
+                
+                # If no refresh in the last 7 days, we should refresh
+                return last_refresh is None
+                
+        except Exception as e:
+            print(f"Error checking refresh status: {str(e)}")
+            return True  # Default to refresh if we can't check
+            
+    def log_data_refresh(self, players_count: int, refresh_type: str = 'weekly'):
+        """Log a data refresh operation"""
+        from datetime import datetime
+        
+        try:
+            with self.engine.connect() as conn:
+                conn.execute(
+                    text("""
+                        INSERT INTO data_refresh_log (refresh_date, players_updated, refresh_type)
+                        VALUES (%s, %s, %s)
+                    """),
+                    [datetime.now(), players_count, refresh_type]
+                )
+                conn.commit()
+                
+        except Exception as e:
+            print(f"Error logging refresh: {str(e)}")
+            
+    def update_top_100_flags(self):
+        """Update the is_top_100 flag for the top 100 players"""
+        try:
+            with self.engine.connect() as conn:
+                # First, clear all top 100 flags
+                conn.execute(text("UPDATE nfl_players SET is_top_100 = false"))
+                
+                # Then set top 100 based on overall rating
+                conn.execute(text("""
+                    UPDATE nfl_players 
+                    SET is_top_100 = true 
+                    WHERE id IN (
+                        SELECT id FROM nfl_players 
+                        ORDER BY overall_rating DESC 
+                        LIMIT 100
+                    )
+                """))
+                conn.commit()
+                
+        except Exception as e:
+            print(f"Error updating top 100 flags: {str(e)}")
             
     def _clean_player_data(self, df: pd.DataFrame) -> pd.DataFrame:
         """Clean player data for database storage"""

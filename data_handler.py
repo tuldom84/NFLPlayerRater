@@ -21,36 +21,92 @@ class NFLDataHandler:
     
     def get_player_data(self) -> Optional[pd.DataFrame]:
         """
-        Retrieve NFL player data from database or Tank01 API
+        Retrieve NFL player data using smart caching strategy:
+        - Always load from database if available
+        - Only update from API on Tuesdays
+        - Cache top 100 players for optimal performance
         """
         
-        # Try to get data from database first
+        # First, try to get cached top 100 players
         try:
-            cached_data = self.db.get_all_players()
-            if cached_data is not None and not cached_data.empty:
-                print(f"Retrieved {len(cached_data)} players from database")
-                return cached_data
+            top_100_data = self.db.get_top_100_players()
+            if top_100_data is not None and not top_100_data.empty:
+                print(f"Retrieved {len(top_100_data)} top players from cache")
+                
+                # Check if we should refresh data (only on Tuesdays)
+                if self.db.should_refresh_data():
+                    print("Tuesday data refresh initiated...")
+                    self._perform_weekly_refresh()
+                
+                return top_100_data
+        except Exception as e:
+            print(f"Error accessing cached data: {str(e)}")
+        
+        # If no cached data exists, perform initial data load
+        try:
+            all_cached_data = self.db.get_all_players()
+            if all_cached_data is not None and not all_cached_data.empty:
+                print(f"Retrieved {len(all_cached_data)} players from database")
+                return all_cached_data
         except Exception as e:
             print(f"Database retrieval failed: {str(e)}")
         
-        # If no cached data, fetch from API
+        # Initial setup - fetch from API
         if not self.rapidapi_key:
             print("RapidAPI key not provided")
             return None
             
+        print("Performing initial data setup from Tank01 API...")
+        return self._perform_initial_data_load()
+    
+    def _perform_weekly_refresh(self):
+        """Perform weekly data refresh on Tuesdays"""
         try:
-            print("Fetching fresh data from Tank01 API...")
-            data = self._fetch_nfl_rosters()
-            if data is not None and not data.empty:
-                processed_data = self._process_player_data(data)
+            if not self.rapidapi_key:
+                print("Cannot refresh: RapidAPI key not provided")
+                return
+                
+            print("Fetching updated data from Tank01 API...")
+            fresh_data = self._fetch_nfl_rosters()
+            
+            if fresh_data is not None and not fresh_data.empty:
+                processed_data = self._process_player_data(fresh_data)
+                
                 if processed_data is not None:
-                    # Store in database for future use
+                    # Store updated data
                     self.db.store_players(processed_data)
-                    print(f"Stored {len(processed_data)} players in database")
-                return processed_data
+                    # Update top 100 flags
+                    self.db.update_top_100_flags()
+                    # Log the refresh
+                    self.db.log_data_refresh(len(processed_data), 'weekly')
+                    
+                    print(f"Weekly refresh completed: {len(processed_data)} players updated")
+                    
         except Exception as e:
-            print(f"Failed to fetch from Tank01 API: {str(e)}")
-        
+            print(f"Weekly refresh failed: {str(e)}")
+    
+    def _perform_initial_data_load(self) -> Optional[pd.DataFrame]:
+        """Perform initial data load and setup"""
+        try:
+            fresh_data = self._fetch_nfl_rosters()
+            
+            if fresh_data is not None and not fresh_data.empty:
+                processed_data = self._process_player_data(fresh_data)
+                
+                if processed_data is not None:
+                    # Store initial data
+                    self.db.store_players(processed_data)
+                    # Set up top 100 flags
+                    self.db.update_top_100_flags()
+                    # Log initial load
+                    self.db.log_data_refresh(len(processed_data), 'initial')
+                    
+                    print(f"Initial data load completed: {len(processed_data)} players")
+                    return processed_data
+                    
+        except Exception as e:
+            print(f"Initial data load failed: {str(e)}")
+            
         return None
     
     def _fetch_nfl_rosters(self) -> Optional[pd.DataFrame]:
@@ -115,43 +171,62 @@ class NFLDataHandler:
     def _process_player_data(self, raw_data: pd.DataFrame) -> pd.DataFrame:
         """Process and standardize player data from Tank01 API"""
         
+        # First, clean any problematic data types that cause hashing issues
+        clean_data = raw_data.copy()
+        
+        # Remove columns with dict/list objects that cause pandas hashing issues
+        for col in clean_data.columns:
+            if clean_data[col].dtype == 'object':
+                # Check if column contains non-hashable types
+                sample_val = clean_data[col].iloc[0] if len(clean_data) > 0 else None
+                if isinstance(sample_val, (dict, list)):
+                    clean_data = clean_data.drop(columns=[col])
+        
         # Tank01 API column mapping
         column_mapping = {
             'longName': 'player_name',
             'pos': 'position',
-            'team': 'team'
+            'team': 'team',
+            'playerID': 'player_id',
+            'espnName': 'player_name_alt',
+            'yahooName': 'player_name_alt2'
         }
         
         # Apply column mapping
         for old_col, new_col in column_mapping.items():
-            if old_col in raw_data.columns:
-                raw_data = raw_data.rename(columns={old_col: new_col})
+            if old_col in clean_data.columns:
+                clean_data = clean_data.rename(columns={old_col: new_col})
         
-        # Handle cases where player_name might be in different fields
-        if 'player_name' not in raw_data.columns:
-            if 'espnName' in raw_data.columns:
-                raw_data['player_name'] = raw_data['espnName']
-            elif 'yahooName' in raw_data.columns:
-                raw_data['player_name'] = raw_data['yahooName']
+        # Handle player name priority
+        if 'player_name' not in clean_data.columns:
+            if 'player_name_alt' in clean_data.columns:
+                clean_data['player_name'] = clean_data['player_name_alt']
+            elif 'player_name_alt2' in clean_data.columns:
+                clean_data['player_name'] = clean_data['player_name_alt2']
+            else:
+                clean_data['player_name'] = 'Unknown Player'
         
-        # Ensure required columns exist
-        required_columns = ['player_name', 'position', 'team']
-        missing_columns = [col for col in required_columns if col not in raw_data.columns]
+        # Ensure player_id exists
+        if 'player_id' not in clean_data.columns:
+            clean_data['player_id'] = clean_data.index.astype(str)
         
-        if missing_columns:
-            raise Exception(f"Missing required columns: {missing_columns}")
-        
-        # Filter for active players with valid data
-        processed_data = raw_data[
-            (raw_data['player_name'].notna()) & 
-            (raw_data['position'].notna()) &
-            (raw_data['team'].notna())
+        # Filter for valid players only
+        processed_data = clean_data[
+            (clean_data['player_name'].notna()) & 
+            (clean_data['position'].notna()) &
+            (clean_data['team'].notna()) &
+            (clean_data['player_name'].astype(str) != '') &
+            (clean_data['position'].astype(str) != '') &
+            (clean_data['team'].astype(str) != '')
         ].copy()
         
-        # Standardize position names
-        processed_data.loc[:, 'position'] = processed_data['position'].astype(str).str.upper().str.strip()
+        # Standardize data types
+        processed_data['player_name'] = processed_data['player_name'].astype(str)
+        processed_data['position'] = processed_data['position'].astype(str).str.upper().str.strip()
+        processed_data['team'] = processed_data['team'].astype(str).str.upper().str.strip()
+        processed_data['player_id'] = processed_data['player_id'].astype(str)
         
-        # Get actual game statistics for each player
+        # Add game statistics with proper typing
         processed_data = self._add_player_statistics(processed_data)
         
         return processed_data
